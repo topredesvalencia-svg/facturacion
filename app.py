@@ -6,6 +6,7 @@ import os
 import tempfile
 from datetime import date
 
+import pandas as pd
 import streamlit as st
 
 import counters_store
@@ -40,7 +41,7 @@ os.makedirs(SALIDA, exist_ok=True)
 st.set_page_config(page_title="Facturación Top Redes · SOS Madera", page_icon="🧾", layout="centered")
 
 # Comprobación de versión: avisa si facturas_core.py en el repositorio no es el actualizado
-VERSION_ESPERADA = "2026-11-18-sede2"
+VERSION_ESPERADA = "2026-11-27-lineas"
 if getattr(fc, "VERSION", None) != VERSION_ESPERADA:
     st.error(
         "⚠️ El archivo facturas_core.py del repositorio es una versión antigua. "
@@ -70,8 +71,8 @@ with st.expander("📌 Instrucciones importantes (leer antes de generar)", expan
 # ------------------------------------------------------------ estado inicial
 DEFAULTS = {
     "cliente": "", "nif": "", "linea1": "", "cp_ciudad": "",
-    "descripcion": "Instalación de red de seguridad para gatos",
-    "cantidad": 1, "precio": 0.0, "incl_iva": True,
+    "lineas": [{"descripcion": "Instalación de red de seguridad para gatos", "cantidad": 1, "precio": 0.0}],
+    "lineas_ver": 0, "incl_iva": True,
     "tipo_iva": "R", "forma_pago": "Transferencia", "pagada": True,
     "plantilla": "topredes", "fecha": date.today(), "pegado": "",
     "ultimo": None,
@@ -89,10 +90,14 @@ def aplicar_pegado():
         st.session_state.tipo_iva = fc.tipo_iva_sugerido(datos["nif"])
     if "linea1" in datos: st.session_state.linea1 = datos["linea1"]
     if "cp_ciudad" in datos: st.session_state.cp_ciudad = datos["cp_ciudad"]
-    if "descripcion" in datos: st.session_state.descripcion = datos["descripcion"]
-    if "precio" in datos:
-        st.session_state.precio = float(datos["precio"])
-        st.session_state.incl_iva = bool(datos.get("precio_incluye_iva", True))
+    if "descripcion" in datos or "precio" in datos:
+        primera = dict(st.session_state.lineas[0]) if st.session_state.lineas else {"descripcion": "", "cantidad": 1, "precio": 0.0}
+        if "descripcion" in datos: primera["descripcion"] = datos["descripcion"]
+        if "precio" in datos:
+            primera["precio"] = float(datos["precio"])
+            st.session_state.incl_iva = bool(datos.get("precio_incluye_iva", True))
+        st.session_state.lineas = [primera] + list(st.session_state.lineas[1:])
+        st.session_state.lineas_ver += 1   # la tabla se vuelve a dibujar con los nuevos datos
 
 
 def sugerir_iva():
@@ -101,9 +106,10 @@ def sugerir_iva():
 
 
 def nueva_factura():
-    for k in ["cliente", "nif", "linea1", "cp_ciudad", "precio"]:
+    for k in ["cliente", "nif", "linea1", "cp_ciudad"]:
         st.session_state[k] = DEFAULTS[k]
-    st.session_state.cantidad = 1
+    st.session_state.lineas = [{"descripcion": "", "cantidad": 1, "precio": 0.0}]
+    st.session_state.lineas_ver += 1
     st.session_state.pegado = ""
     st.session_state.ultimo = None
 
@@ -160,13 +166,27 @@ with c1:
 with c2:
     st.text_input("Ciudad / CP", key="cp_ciudad", placeholder="46014 Valencia")
 st.text_input("Dirección", key="linea1", placeholder="C/ Arquitecto Segura de Lago, 7-1-14")
-st.text_area("Descripción (una línea por fila)", key="descripcion", height=90)
-
-c3, c4 = st.columns([1, 1])
-with c3:
-    st.number_input("Cantidad", key="cantidad", min_value=1, step=1)
-with c4:
-    st.number_input("Precio (€)", key="precio", min_value=0.0, step=1.0, format="%.2f")
+st.markdown("##### Líneas de la factura")
+st.caption("Pulsa **+** para añadir líneas. Cada línea muestra su importe; el total de la factura es la suma.")
+df_lineas = pd.DataFrame(st.session_state.lineas)
+editada = st.data_editor(
+    df_lineas, key=f"ed_{st.session_state.lineas_ver}", num_rows="dynamic",
+    hide_index=True, use_container_width=True,
+    column_config={
+        "descripcion": st.column_config.TextColumn("Descripción", width="large"),
+        "cantidad": st.column_config.NumberColumn("Cant.", min_value=1, step=1, width="small"),
+        "precio": st.column_config.NumberColumn("Precio (€)", min_value=0.0, step=1.0,
+                                                format="%.2f", width="small"),
+    },
+)
+lineas_ui = []
+for _, fila in editada.iterrows():
+    desc = "" if pd.isna(fila.get("descripcion")) else str(fila.get("descripcion")).strip()
+    cant = 1 if pd.isna(fila.get("cantidad")) else int(fila.get("cantidad"))
+    prec = 0.0 if pd.isna(fila.get("precio")) else float(fila.get("precio"))
+    if desc or prec > 0:
+        lineas_ui.append({"descripcion": desc, "cantidad": max(cant, 1), "precio": prec})
+st.session_state.lineas = lineas_ui
 
 c5, c6 = st.columns(2)
 with c5:
@@ -184,14 +204,21 @@ with c6:
     st.checkbox("Mostrar cuño PAGADA (factura cobrada)", key="pagada")
 
 # ------------------------------------------------------------ 3. previsualización de importes
-precio = st.session_state.precio
-if precio > 0:
-    imp = fc.calcular(precio, st.session_state.cantidad, tipo, st.session_state.incl_iva)
+validas = [l for l in st.session_state.lineas if l["descripcion"] and l["precio"] > 0]
+if validas:
+    calc = fc.calcular_lineas(validas, tipo, st.session_state.incl_iva)
     st.markdown("##### Desglose")
     st.table({
-        "Concepto": ["Total Bruto (base)", f"Total IVA ({imp['tipo_iva']} %)", "Total Factura"],
-        "Importe": [fc.fmt(imp["base"]), fc.fmt(imp["iva"]), fc.fmt(imp["total"])],
+        "Descripción": [l["descripcion"] for l in calc["lineas"]],
+        "Cant.": [l["cantidad"] for l in calc["lineas"]],
+        "Base línea": [fc.fmt(l["base"]) for l in calc["lineas"]],
+        "IVA línea": [fc.fmt(l["iva"]) for l in calc["lineas"]],
+        "Total línea": [fc.fmt(l["total"]) for l in calc["lineas"]],
     })
+    st.markdown(
+        f"**Total Bruto:** {fc.fmt(calc['base'])} · **IVA {calc['tipo_iva']} %:** {fc.fmt(calc['iva'])} "
+        f"· **Total factura:** {fc.fmt(calc['total'])}"
+    )
 
 # ------------------------------------------------------------ 4. generar
 errores = []
@@ -199,14 +226,12 @@ if not st.session_state.cliente.strip(): errores.append("Falta el nombre del cli
 if not st.session_state.nif.strip(): errores.append("Falta el NIF")
 if not st.session_state.linea1.strip(): errores.append("Falta la dirección")
 if not st.session_state.cp_ciudad.strip(): errores.append("Falta el CP y la ciudad")
-if not st.session_state.descripcion.strip(): errores.append("Falta la descripción")
-if precio <= 0: errores.append("El precio debe ser mayor que 0")
+if not validas: errores.append("Añade al menos una línea con descripción y precio mayor que 0")
 for e in errores:
     st.warning(e)
 
 if st.button("⬇️ Generar factura", type="primary", disabled=bool(errores), use_container_width=True):
     direccion = " - ".join(x for x in [st.session_state.linea1.strip(), st.session_state.cp_ciudad.strip()] if x)
-    lineas = [l.strip() for l in st.session_state.descripcion.splitlines() if l.strip()]
     datos = {
         "cliente": st.session_state.cliente.strip(),
         "nif": st.session_state.nif.strip().upper(),
@@ -215,9 +240,10 @@ if st.button("⬇️ Generar factura", type="primary", disabled=bool(errores), u
         "fecha": fecha.strftime("%d/%m/%Y"),
         "forma_pago": st.session_state.forma_pago,
         "pagada": st.session_state.pagada,
-        "descripcion_lineas": lineas,
-        "cantidad": int(st.session_state.cantidad),
-        "precio": precio,
+        "lineas": validas,
+        "descripcion_lineas": [],
+        "cantidad": 1,
+        "precio": 0.0,
         "precio_incluye_iva": st.session_state.incl_iva,
         "iva_code": tipo,
         "plantilla": plantilla,

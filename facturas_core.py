@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from lxml import etree
 
 # Versión de este módulo: la app comprueba que coincide con la suya
-VERSION = "2026-11-18-sede2"
+VERSION = "2026-11-27-lineas"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "plantilla.docx")                 # Top Redes
@@ -73,6 +73,44 @@ def calcular(precio, cantidad, iva_code, precio_incluye_iva):
         "total": total_linea,         # Total Factura
         "tipo_iva": IVA_CODES[iva_code],
     }
+
+
+def calcular_lineas(lineas, iva_code, precio_incluye_iva):
+    """Calcula cada línea y los totales de la factura.
+
+    lineas: lista de dicts {descripcion, cantidad, precio}
+    precio_incluye_iva: si True, el precio de cada línea es el total con IVA.
+    Cada línea muestra su base (PRECIO unitario y TOTAL de línea); el IVA se
+    calcula línea a línea y se suma.
+    """
+    rate = Decimal(IVA_CODES[iva_code]) / 100
+    salida = []
+    base_t = iva_t = total_t = Decimal("0")
+    for l in lineas:
+        cant = Decimal(str(l["cantidad"]))
+        precio = Decimal(str(l["precio"]))
+        if precio_incluye_iva:
+            tot = _r2(precio * cant)
+            base = _r2(tot / (1 + rate))
+            iva = tot - base
+        else:
+            base = _r2(precio * cant)
+            iva = _r2(base * rate)
+            tot = base + iva
+        unit = _r2(base / cant) if cant else base
+        salida.append({
+            "descripcion": l["descripcion"],
+            "cantidad": int(cant) if cant == cant.to_integral_value() else cant,
+            "precio_unit": unit,
+            "base": base,
+            "iva": iva,
+            "total": tot,
+        })
+        base_t += base
+        iva_t += iva
+        total_t += tot
+    return {"lineas": salida, "base": base_t, "iva": iva_t, "total": total_t,
+            "tipo_iva": IVA_CODES[iva_code]}
 
 
 def es_empresa(nif):
@@ -259,15 +297,20 @@ def _fill_document(root, d):
         rows = tbl.findall(q("tr"))
         header = "".join(_ptext(p) for p in rows[0].iter(q("p")))
         if "Código" in header and len(rows) >= 2:
-            cells = rows[1].findall(q("tc"))
-            _replace_cell_paragraphs(cells[0], [d["codigo"]])
-            _replace_cell_paragraphs(cells[1], d["descripcion_lineas"])
-            _replace_cell_paragraphs(cells[2], [str(d["cantidad"])])
-            _replace_cell_paragraphs(cells[3], [fmt(d["precio_unit"])])
-            _replace_cell_paragraphs(cells[4], [fmt(d["base"])])
-            # La plantilla tiene una sola línea de producto: el resto de filas se eliminan
-            for extra in rows[2:]:
-                tbl.remove(extra)
+            fila_modelo = copy.deepcopy(rows[1])
+            for r_old in rows[1:]:          # quitamos las filas de ejemplo
+                tbl.remove(r_old)
+            anterior = rows[0]
+            for ln in d["lineas_calc"]["lineas"]:   # una fila por línea de factura
+                nueva = copy.deepcopy(fila_modelo)
+                cells = nueva.findall(q("tc"))
+                _replace_cell_paragraphs(cells[0], [d["codigo"]])
+                _replace_cell_paragraphs(cells[1], ln["descripcion"].split("\n"))
+                _replace_cell_paragraphs(cells[2], [str(ln["cantidad"])])
+                _replace_cell_paragraphs(cells[3], [fmt(ln["precio_unit"])])
+                _replace_cell_paragraphs(cells[4], [fmt(ln["base"])])
+                anterior.addnext(nueva)
+                anterior = nueva
         elif "Total Bruto" in header or "Total Bruto" in "".join(_ptext(p) for p in tbl.iter(q("p"))):
             for tr in rows:
                 tcs = tr.findall(q("tc"))
@@ -299,12 +342,18 @@ def build_invoice(datos, outdir):
 
     Devuelve (ruta_docx, ruta_pdf, importes).
     """
-    imp = calcular(datos["precio"], datos["cantidad"], datos["iva_code"], datos["precio_incluye_iva"])
+    lineas = datos.get("lineas")
+    if not lineas:   # formato antiguo: una sola línea
+        lineas = [{"descripcion": "\n".join(datos["descripcion_lineas"]),
+                   "cantidad": datos["cantidad"], "precio": datos["precio"]}]
+    calc = calcular_lineas(lineas, datos["iva_code"], datos["precio_incluye_iva"])
+    imp = {"base": calc["base"], "iva": calc["iva"], "total": calc["total"],
+           "tipo_iva": calc["tipo_iva"]}
     d = dict(datos)
     d.update({
         "codigo": datos["iva_code"],
-        "base": imp["base"], "iva": imp["iva"], "total": imp["total"],
-        "precio_unit": imp["precio_unit"], "tipo_iva": imp["tipo_iva"],
+        "base": calc["base"], "iva": calc["iva"], "total": calc["total"],
+        "tipo_iva": calc["tipo_iva"], "lineas_calc": calc,
     })
     base_name = d["numero"]
     docx_out = os.path.join(outdir, f"FACTURA_{base_name}.docx")
