@@ -263,9 +263,11 @@ if validas:
     )
     info_c = st.session_state.presu_info
     if info_c and info_c.get("total") is not None:
-        dif = round(calc["total"] - info_c["total"], 2)
-        if abs(dif) > 0.01:
-            st.warning(f"El total de la factura ({fc.fmt(calc['total'])}) no coincide con el del presupuesto ({fc.fmt(info_c['total'])}).")
+        from decimal import Decimal
+        total_presu = Decimal(str(info_c["total"]))
+        dif = abs(Decimal(str(calc["total"])) - total_presu)
+        if dif > Decimal("0.01"):
+            st.warning(f"El total de la factura ({fc.fmt(calc['total'])}) no coincide con el del presupuesto ({fc.fmt(float(total_presu))}).")
         else:
             st.success("Los totales coinciden con el presupuesto.")
 
