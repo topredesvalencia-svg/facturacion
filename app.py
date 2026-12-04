@@ -10,6 +10,8 @@ import pandas as pd
 import streamlit as st
 
 import counters_store
+import presupuesto_reader as pr
+import hashlib
 import facturas_core as fc
 
 # Plantilla -> (serie de numeración, sufijo del nombre de descarga)
@@ -73,6 +75,7 @@ DEFAULTS = {
     "cliente": "", "nif": "", "linea1": "", "cp_ciudad": "",
     "lineas": [{"descripcion": "Instalación de red de seguridad para gatos", "cantidad": 1, "precio": 0.0}],
     "lineas_ver": 0, "incl_iva": True,
+    "presu_ref": "", "presu_hash": None, "presu_info": None,
     "tipo_iva": "R", "forma_pago": "Transferencia", "pagada": True,
     "plantilla": "topredes", "fecha": date.today(), "pegado": "",
     "ultimo": None,
@@ -166,6 +169,45 @@ with c1:
 with c2:
     st.text_input("Ciudad / CP", key="cp_ciudad", placeholder="46014 Valencia")
 st.text_input("Dirección", key="linea1", placeholder="C/ Arquitecto Segura de Lago, 7-1-14")
+# ------------------------------------------------------------ 2b. presupuesto (opcional)
+st.markdown("##### Presupuesto (opcional)")
+st.caption("Sube el PDF del presupuesto SOS Madera: rellena las líneas, el IVA y el número de presupuesto.")
+presu_file = st.file_uploader("Presupuesto en PDF", type=["pdf"], key="presu_file", label_visibility="collapsed")
+if presu_file is not None:
+    h = hashlib.md5(presu_file.getvalue()).hexdigest()
+    if h != st.session_state.presu_hash:           # solo al subir un archivo nuevo
+        try:
+            info = pr.parse_presupuesto(presu_file.getvalue())
+            st.session_state.presu_hash = h
+            st.session_state.presu_info = info
+            if info["referencia"]:
+                st.session_state.presu_ref = info["referencia"]
+            if info["lineas"]:
+                st.session_state.lineas = [{"descripcion": l["descripcion"], "cantidad": 1,
+                                            "precio": float(l["precio"])} for l in info["lineas"]]
+                st.session_state.lineas_ver += 1
+            st.session_state.incl_iva = False       # el presupuesto da la base; se suma IVA
+            if info["iva_pct"] == 21:
+                st.session_state.tipo_iva = "N"
+            elif info["iva_pct"] == 10:
+                st.session_state.tipo_iva = "R"
+        except Exception as ex:  # noqa: BLE001
+            st.error(f"No se pudo leer el presupuesto: {ex}")
+    info = st.session_state.presu_info
+    if info:
+        for av in info["avisos"]:
+            st.warning(av)
+        pres_txt = {
+            "Referencia": info["referencia"] or "—",
+            "Cliente (presupuesto)": info["cliente"] or "—",
+            "Base imponible": fc.fmt(info["base"]) if info["base"] is not None else "—",
+            "IVA": (f"{info['iva_pct']} % · {fc.fmt(info['iva'])}" if info["iva"] is not None else "—"),
+            "Total con IVA": fc.fmt(info["total"]) if info["total"] is not None else "—",
+        }
+        st.table(pres_txt)
+st.text_input("Nº de presupuesto", key="presu_ref",
+              help="Se imprime en cada línea de la factura. Se rellena solo al subir el PDF; también puedes escribirlo.")
+
 st.markdown("##### Líneas de la factura")
 st.caption("Pulsa **+** para añadir líneas. Cada línea muestra su importe; el total de la factura es la suma.")
 df_lineas = pd.DataFrame(st.session_state.lineas)
@@ -219,6 +261,13 @@ if validas:
         f"**Total Bruto:** {fc.fmt(calc['base'])} · **IVA {calc['tipo_iva']} %:** {fc.fmt(calc['iva'])} "
         f"· **Total factura:** {fc.fmt(calc['total'])}"
     )
+    info_c = st.session_state.presu_info
+    if info_c and info_c.get("total") is not None:
+        dif = round(calc["total"] - info_c["total"], 2)
+        if abs(dif) > 0.01:
+            st.warning(f"El total de la factura ({fc.fmt(calc['total'])}) no coincide con el del presupuesto ({fc.fmt(info_c['total'])}).")
+        else:
+            st.success("Los totales coinciden con el presupuesto.")
 
 # ------------------------------------------------------------ 4. generar
 errores = []
@@ -240,7 +289,10 @@ if st.button("⬇️ Generar factura", type="primary", disabled=bool(errores), u
         "fecha": fecha.strftime("%d/%m/%Y"),
         "forma_pago": st.session_state.forma_pago,
         "pagada": st.session_state.pagada,
-        "lineas": validas,
+        "lineas": [
+            {**l, "descripcion": (f"Presupuesto {st.session_state.presu_ref.strip()}\n" if st.session_state.presu_ref.strip() else "") + l["descripcion"]}
+            for l in validas
+        ],
         "descripcion_lineas": [],
         "cantidad": 1,
         "precio": 0.0,

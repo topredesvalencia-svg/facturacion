@@ -2,3 +2,4 @@ streamlit>=1.36
 lxml>=5.0
 gspread>=6.0
 google-auth>=2.0
+pypdf>=4.0
