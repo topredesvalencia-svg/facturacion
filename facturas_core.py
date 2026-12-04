@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from lxml import etree
 
 # Versión de este módulo: la app comprueba que coincide con la suya
-VERSION = "2026-11-27-lineas"
+VERSION = "2026-12-04-importes"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "plantilla.docx")                 # Top Redes
@@ -414,9 +414,14 @@ def parse_pegado(texto):
 
 
 def _parse_importe(texto, out):
-    m = re.search(r"(\d+(?:[.,]\d{1,2})?)", texto)
+    m = re.search(r"\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?", texto)
     if not m:
         return
-    out["precio"] = float(m.group(1).replace(",", "."))
+    num = m.group(0)
+    if "," in num:                      # formato español: 1.200,50
+        num = num.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", num):   # miles con punto: 1.200
+        num = num.replace(".", "")
+    out["precio"] = float(num)
     low = texto.lower()
     out["precio_incluye_iva"] = not ("base" in low or "+" in texto or "más iva" in low or "mas iva" in low)
