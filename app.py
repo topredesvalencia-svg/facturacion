@@ -217,17 +217,18 @@ editada = st.data_editor(
     column_config={
         "descripcion": st.column_config.TextColumn("Descripción", width="large"),
         "cantidad": st.column_config.NumberColumn("Cant.", min_value=1, step=1, width="small"),
-        "precio": st.column_config.NumberColumn("Precio (€)", min_value=0.0, step=1.0,
+        "precio": st.column_config.NumberColumn("Precio (€)", step=1.0,
                                                 format="%.2f", width="small"),
     },
 )
+# Se guardan TODAS las filas (también las vacías) para que la tabla no se reinicie al redibujar.
+# Los importes negativos (líneas de abono) están permitidos.
 lineas_ui = []
 for _, fila in editada.iterrows():
     desc = "" if pd.isna(fila.get("descripcion")) else str(fila.get("descripcion")).strip()
     cant = 1 if pd.isna(fila.get("cantidad")) else int(fila.get("cantidad"))
     prec = 0.0 if pd.isna(fila.get("precio")) else float(fila.get("precio"))
-    if desc or prec > 0:
-        lineas_ui.append({"descripcion": desc, "cantidad": max(cant, 1), "precio": prec})
+    lineas_ui.append({"descripcion": desc, "cantidad": max(cant, 1), "precio": prec})
 st.session_state.lineas = lineas_ui
 
 c5, c6 = st.columns(2)
@@ -246,7 +247,7 @@ with c6:
     st.checkbox("Mostrar cuño PAGADA (factura cobrada)", key="pagada")
 
 # ------------------------------------------------------------ 3. previsualización de importes
-validas = [l for l in st.session_state.lineas if l["descripcion"] and l["precio"] > 0]
+validas = [l for l in st.session_state.lineas if l["descripcion"] and l["precio"] != 0]
 if validas:
     calc = fc.calcular_lineas(validas, tipo, st.session_state.incl_iva)
     st.markdown("##### Desglose")
@@ -277,7 +278,7 @@ if not st.session_state.cliente.strip(): errores.append("Falta el nombre del cli
 if not st.session_state.nif.strip(): errores.append("Falta el NIF")
 if not st.session_state.linea1.strip(): errores.append("Falta la dirección")
 if not st.session_state.cp_ciudad.strip(): errores.append("Falta el CP y la ciudad")
-if not validas: errores.append("Añade al menos una línea con descripción y precio mayor que 0")
+if not validas: errores.append("Añade al menos una línea con descripción y precio distinto de 0")
 for e in errores:
     st.warning(e)
 
